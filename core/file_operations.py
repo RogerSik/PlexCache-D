@@ -1353,7 +1353,7 @@ class WatchlistTracker(JSONTracker):
                 pin_type for watchlisted TV episodes. None leaves any existing value
                 unchanged so legacy entries keep their current behavior until the next
                 Plex fetch repopulates them.
-            source: Media server that reported it ("plex" or "jellyfin").
+            source: Media server that reported it ("plex", "jellyfin" or "silo").
         """
         with self._lock:
             now_iso = datetime.now().isoformat()
@@ -1596,7 +1596,7 @@ class OnDeckTracker(JSONTracker):
             episode_info: For TV episodes, dict with 'show', 'season', 'episode' keys.
             is_current_ondeck: True if this is the actual OnDeck episode (not prefetched next).
             rating_key: Plex rating key for upgrade tracking (None to leave unchanged).
-            source: Media server that reported it ("plex" or "jellyfin").
+            source: Media server that reported it ("plex", "jellyfin" or "silo").
         """
         with self._lock:
             now_iso = datetime.now().isoformat()

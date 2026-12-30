@@ -13,6 +13,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 import requests
 
 from core.plex_api import OnDeckItem, PlexManager
+from core.server_paths import ServerPathMapper
 
 
 # Same shape as PlexManager.get_watchlist_media items:
@@ -31,17 +32,6 @@ class ActiveSessions(NamedTuple):
     paths: List[str]
 
 
-def _normalize_prefix(prefix: str) -> str:
-    """Drop trailing slashes so '/media/' and '/media' behave the same; '/' becomes ''."""
-    return prefix.rstrip('/')
-
-
-def _library_hint(path: str) -> str:
-    """First two folders of a path (e.g. /media/TV/), enough to tell which mapping is missing."""
-    parts = path.lstrip('/').split('/')[:-1][:2]
-    return '/' + ''.join(f"{part}/" for part in parts)
-
-
 def _parse_jellyfin_date(value: Optional[str]) -> Optional[datetime]:
     """Parse a Jellyfin UTC timestamp (7 fractional digits + 'Z') to second precision."""
     if not value:
@@ -58,16 +48,12 @@ class JellyfinManager:
     def __init__(self, url: str, api_key: str, path_mappings: Optional[Dict[str, str]] = None,
                  skip_users: Optional[List[str]] = None, session: Optional[Any] = None):
         self.url = url.rstrip('/')
-        # Longest prefix first, so nested mappings win
-        self.path_mappings = sorted(
-            ((_normalize_prefix(j), _normalize_prefix(p)) for j, p in (path_mappings or {}).items()),
-            key=lambda kv: len(kv[0]), reverse=True)
+        self.paths = ServerPathMapper('JELLYFIN', 'jellyfin_path_mappings', path_mappings)
         self.skip_users = set(skip_users or [])
         self.session = session or requests.Session()
         self.session.headers['Authorization'] = f'MediaBrowser Client="PlexCache-D", Token="{api_key}"'
         self._ondeck_data_complete = True
         self._favorites_data_complete = True
-        self._reported_unmapped = set()
 
     def is_ondeck_data_complete(self) -> bool:
         return self._ondeck_data_complete
@@ -80,35 +66,12 @@ class JellyfinManager:
         response.raise_for_status()
         return response.json()
 
-    def to_plex_path(self, path: str) -> Optional[str]:
-        """Translate a Jellyfin path into the Plex path space. None if no mapping matches."""
-        for jellyfin_prefix, plex_prefix in self.path_mappings:
-            # Match whole folders only, so /media does not also match /media2
-            if path == jellyfin_prefix or path.startswith(jellyfin_prefix + '/'):
-                return plex_prefix + path[len(jellyfin_prefix):]
-        return None
-
     def _item_paths(self, item: Dict[str, Any]) -> List[str]:
         """Plex-space paths of all versions of an item."""
         paths = [s['Path'] for s in item.get('MediaSources') or [] if s.get('Path')]
         if not paths and item.get('Path'):
             paths = [item['Path']]
-        result = []
-        for path in dict.fromkeys(paths):
-            plex_path = self.to_plex_path(path)
-            if plex_path:
-                result.append(plex_path)
-            else:
-                self._report_unmapped(path)
-        return result
-
-    def _report_unmapped(self, path: str) -> None:
-        """Log an unmapped path at INFO once per library folder, so a wrong mapping is visible."""
-        logging.debug(f"[JELLYFIN] No jellyfin_path_mappings entry for {path}, skipping")
-        hint = _library_hint(path)
-        if hint not in self._reported_unmapped:
-            self._reported_unmapped.add(hint)
-            logging.info(f"[JELLYFIN] Skipping unmapped path {hint} - add it to jellyfin_path_mappings")
+        return self.paths.to_plex_paths(paths)
 
     def get_on_deck_media(self, days_to_monitor: int, number_episodes: int,
                           prefetch_minimum_minutes: int = 0) -> List[OnDeckItem]:

@@ -78,12 +78,12 @@ def _routes(resume=None, next_up=None, episodes=None, users=None):
 class TestPathTranslation:
     def test_longest_prefix_wins(self):
         m = _manager({})
-        assert m.to_plex_path("/media/en/Movies/a.mkv") == "/mnt/user/plex-media/Movies/a.mkv"
-        assert m.to_plex_path("/media/de/Movies/a.mkv") == "/data/de/Movies/a.mkv"
+        assert m.paths.to_plex_path("/media/en/Movies/a.mkv") == "/mnt/user/plex-media/Movies/a.mkv"
+        assert m.paths.to_plex_path("/media/de/Movies/a.mkv") == "/data/de/Movies/a.mkv"
 
     def test_unmapped_path_is_dropped(self):
         m = _manager({})
-        assert m.to_plex_path("/other/a.mkv") is None
+        assert m.paths.to_plex_path("/other/a.mkv") is None
         assert m._item_paths({"Path": "/other/a.mkv"}) == []
 
     def test_all_versions_and_path_fallback(self):
@@ -95,15 +95,15 @@ class TestPathTranslation:
     def test_trailing_slashes_are_normalized(self):
         m = JellyfinManager("http://jf", "key", path_mappings={"/media": "/mnt/user/plex-media/"},
                             session=FakeSession({}))
-        assert m.to_plex_path("/media/a.mkv") == "/mnt/user/plex-media/a.mkv"
+        assert m.paths.to_plex_path("/media/a.mkv") == "/mnt/user/plex-media/a.mkv"
         m = JellyfinManager("http://jf", "key", path_mappings={"/media/": "/mnt/user/plex-media"},
                             session=FakeSession({}))
-        assert m.to_plex_path("/media/a.mkv") == "/mnt/user/plex-media/a.mkv"
+        assert m.paths.to_plex_path("/media/a.mkv") == "/mnt/user/plex-media/a.mkv"
 
     def test_prefix_matches_whole_folder_only(self):
         m = JellyfinManager("http://jf", "key", path_mappings={"/media": "/data"}, session=FakeSession({}))
-        assert m.to_plex_path("/media2/a.mkv") is None
-        assert m.to_plex_path("/media/a.mkv") == "/data/a.mkv"
+        assert m.paths.to_plex_path("/media2/a.mkv") is None
+        assert m.paths.to_plex_path("/media/a.mkv") == "/data/a.mkv"
 
     def test_unmapped_path_logged_at_info_once_per_library(self, caplog):
         m = _manager({})
@@ -457,6 +457,7 @@ class TestCheckActiveSessions:
         app.config_manager.exit_if_active_session = exit_if_active
         app.plex_manager = MagicMock()
         app.plex_manager.get_active_sessions.return_value = plex_sessions
+        app.silo_manager = None
         if jellyfin_sessions is None:
             app.jellyfin_manager = None
         else:

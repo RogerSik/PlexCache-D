@@ -48,3 +48,9 @@ def test_jellyfin_is_described_as_alongside_plex():
 def test_the_change_log_names_the_current_version():
     from core import __version__
     assert TEMPLATE.find("Changes").text.strip().startswith(f"### {__version__} ")
+
+
+def test_every_silo_variable_has_a_field():
+    fields = {c.get("Target"): c for c in TEMPLATE.findall("Config") if c.get("Target", "").startswith("SILO_")}
+    assert set(fields) == set(re.findall(r"os\.environ\.get\('(SILO_\w+)'\)", CONFIG_SRC))
+    assert fields["SILO_API_KEY"].get("Mask") == "true"

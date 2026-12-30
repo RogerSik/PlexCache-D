@@ -152,6 +152,7 @@ class TestRun:
         app.config_manager.plex.users = []
         app.plex_manager = MagicMock()
         app.jellyfin_manager = None
+        app.silo_manager = None
         app.watchlist_tracker = MagicMock()
         app.ondeck_tracker = OnDeckTracker(str(tmp_path / "ondeck.json"))
         app.file_path_modifier = MultiPathModifier([library.mapping])
