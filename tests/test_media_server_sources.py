@@ -183,7 +183,8 @@ class TestWatchlistPruneSources:
 
 
 class TestCompleteWatchlistSources:
-    def _app(self, plex_complete=True, jellyfin=True, favorites=True, favorites_complete=True):
+    def _app(self, plex_complete=True, jellyfin=True, favorites=True, favorites_complete=True,
+             silo_complete=None):
         from core.app import PlexCacheApp
         app = object.__new__(PlexCacheApp)
         app.config_manager = MagicMock()
@@ -193,17 +194,25 @@ class TestCompleteWatchlistSources:
         app.jellyfin_manager = MagicMock() if jellyfin else None
         if jellyfin:
             app.jellyfin_manager.is_favorites_data_complete.return_value = favorites_complete
+        app.silo_manager = None
+        if silo_complete is not None:
+            app.silo_manager = MagicMock()
+            app.silo_manager.is_watchlist_data_complete.return_value = silo_complete
         return app
 
     def test_all_complete(self):
-        assert self._app()._complete_watchlist_sources(rss_failed=False) == {"plex", "jellyfin"}
+        assert self._app()._complete_watchlist_sources(rss_failed=False) == {"plex", "jellyfin", "silo"}
 
     def test_plex_incomplete_or_rss_failed(self):
-        assert self._app(plex_complete=False)._complete_watchlist_sources(False) == {"jellyfin"}
-        assert self._app()._complete_watchlist_sources(rss_failed=True) == {"jellyfin"}
+        assert self._app(plex_complete=False)._complete_watchlist_sources(False) == {"jellyfin", "silo"}
+        assert self._app()._complete_watchlist_sources(rss_failed=True) == {"jellyfin", "silo"}
 
     def test_jellyfin_favorites_failed(self):
-        assert self._app(favorites_complete=False)._complete_watchlist_sources(False) == {"plex"}
+        assert self._app(favorites_complete=False)._complete_watchlist_sources(False) == {"plex", "silo"}
+
+    def test_silo_watchlist_failed(self):
+        assert self._app(silo_complete=False)._complete_watchlist_sources(False) == {"plex", "jellyfin"}
+        assert "silo" in self._app(silo_complete=True)._complete_watchlist_sources(False)
 
     def test_jellyfin_off_or_favorites_off_counts_as_complete(self):
         assert "jellyfin" in self._app(jellyfin=False)._complete_watchlist_sources(False)

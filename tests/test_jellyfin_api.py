@@ -368,6 +368,7 @@ class TestFavoritesInWatchlist:
         app.plex_manager.get_watchlist_media.return_value = []
         app.jellyfin_manager = MagicMock()
         app.jellyfin_manager.get_favorite_media.return_value = favorites
+        app.silo_manager = None
         app.watchlist_tracker = MagicMock()
         app.watchlist_tracker.is_expired.side_effect = lambda path, days, username=None: path in expired
         app.file_path_modifier = MagicMock()
@@ -403,12 +404,35 @@ class TestFavoritesInWatchlist:
         app._process_watchlist()
 
         app.watchlist_tracker.prune_sources.assert_called_once_with(
-            {"/data/film.mkv": {"plex", "jellyfin"}, "/data/other.mkv": {"plex"}}, {"plex", "jellyfin"})
+            {"/data/film.mkv": {"plex", "jellyfin"}, "/data/other.mkv": {"plex"}}, {"plex", "jellyfin", "silo"})
 
     def test_expired_favorite_skipped(self):
         app = self._app([("/data/old.mkv", "roger", None, None, None, "movie")], expired={"/data/old.mkv"})
 
         assert "/data/old.mkv" not in app._process_watchlist()
+
+    def test_silo_lists_added_and_tracked(self):
+        app = self._app([("/data/film.mkv", "roger", None, None, None, "movie")], expired={"/data/old.mkv"})
+        app.silo_manager = MagicMock(lists=['watchlist'])
+        app.silo_manager.get_watchlist_media.return_value = [
+            ("/data/film.mkv", "anna", None, None, None, "movie"), ("/data/old.mkv", "anna", None, None, None, "movie")]
+
+        result = app._process_watchlist()
+
+        assert "/data/film.mkv" in result and "/data/old.mkv" not in result
+        app.silo_manager.get_watchlist_media.assert_called_once_with(3)
+        app.watchlist_tracker.update_entry.assert_any_call(
+            "/data/film.mkv", "anna", None, rating_key=None, media_type="movie", source="silo")
+        seen = app.watchlist_tracker.prune_sources.call_args[0][0]
+        assert seen == {"/data/film.mkv": {"jellyfin", "silo"}, "/data/old.mkv": {"silo"}}
+
+    def test_silo_lists_off_does_not_fetch(self):
+        app = self._app([])
+        app.silo_manager = MagicMock(lists=[])
+
+        app._process_watchlist()
+
+        app.silo_manager.get_watchlist_media.assert_not_called()
 
     def test_toggle_off_does_not_fetch(self):
         app = self._app([], favorites_toggle=False)

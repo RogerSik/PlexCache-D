@@ -160,6 +160,9 @@ class SiloConfig:
     api_key: str = ""
     path_mappings: Dict[str, str] = field(default_factory=dict)
     skip_users: List[str] = field(default_factory=list)
+    # Both follow the watchlist rules and need watchlist_toggle
+    watchlist_toggle: bool = True
+    favorites_toggle: bool = False
 
     @property
     def enabled(self) -> bool:
@@ -565,6 +568,17 @@ class ConfigManager:
             'Silo', 'silo_path_mappings', os.environ.get('SILO_PATH_MAPPINGS'))
         self.silo.skip_users = self._split_users(
             os.environ.get('SILO_SKIP_USERS') or self.settings_data.get('silo_skip_users', []) or [])
+        self.silo.watchlist_toggle = self._env_bool(
+            os.environ.get('SILO_WATCHLIST_TOGGLE'), self.settings_data.get('silo_watchlist_toggle', True))
+        self.silo.favorites_toggle = self._env_bool(
+            os.environ.get('SILO_FAVORITES_TOGGLE'), self.settings_data.get('silo_favorites_toggle', False))
+
+    @staticmethod
+    def _env_bool(env_value: Optional[str], setting: Any) -> bool:
+        """A set env var wins over the settings file."""
+        if env_value:
+            return env_value.strip().lower() in ('1', 'true', 'yes', 'on')
+        return bool(setting)
 
     @staticmethod
     def _split_users(users: Any) -> List[str]:

@@ -357,7 +357,7 @@ If any Jellyfin request fails, moving files back to the array is skipped for tha
 
 [Silo](https://siloserver.org) can be added the same way, on its own or together with Jellyfin. For every Silo profile, the movie or episode it is in the middle of and the next `number_episodes` episodes are cached like Plex OnDeck items, and files playing on Silo are skipped. Plex stays required. Tested with **Silo 0.24**; its API still changes before 1.0.
 
-Create an API key in Silo as an administrator with the scopes `admin:monitor:read`, `admin:catalog:paths` and `catalog:read`. Env vars override the settings file:
+Create an API key in Silo as an administrator. Without scopes it can read everything PlexCache uses, but also has full administrator access. With `silo_watchlist_toggle` and `silo_favorites_toggle` off, the scopes `admin:monitor:read`, `admin:catalog:paths` and `catalog:read` are enough; no scope covers the lists of other profiles. Env vars override the settings file:
 
 | Env var | Settings key | Example |
 |---|---|---|
@@ -365,10 +365,14 @@ Create an API key in Silo as an administrator with the scopes `admin:monitor:rea
 | `SILO_API_KEY` | `silo_api_key` | |
 | `SILO_PATH_MAPPINGS` (JSON) | `silo_path_mappings` | `{"/media/": "/mnt/user/plex-media/"}` |
 | `SILO_SKIP_USERS` (comma-separated) | `silo_skip_users` | `guest,kid` |
+| `SILO_WATCHLIST_TOGGLE` | `silo_watchlist_toggle` | `true` (default) |
+| `SILO_FAVORITES_TOGGLE` | `silo_favorites_toggle` | `false` (default) |
 
 `silo_path_mappings` works like `jellyfin_path_mappings`. `silo_skip_users` takes account or profile names.
 
-What a profile is watching comes from Silo's playback history of the last `days_to_monitor` days. Plays that ended within the first minute are ignored, and titles marked as watched by hand are not in that history. Silo watchlists and favorites are not used, since an administrator can't read those of other profiles.
+What a profile is watching comes from Silo's playback history of the last `days_to_monitor` days. Plays that ended within the first minute are ignored, and titles marked as watched by hand are not in that history.
+
+With `watchlist_toggle` on, every Silo profile's watchlist is cached like a Plex watchlist: unwatched movies, and the next `watchlist_episodes` unwatched episodes of a series. `silo_favorites_toggle` adds unwatched favorites the same way. `watchlist_retention_days` counts from the first run that sees a title. Titles that aren't in the library yet are picked up once the profile has opened its watchlist after they arrived.
 
 ## Notes
 

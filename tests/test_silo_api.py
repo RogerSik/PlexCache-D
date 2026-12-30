@@ -51,10 +51,12 @@ def _catalog_item(content_id):
 class FakeSilo:
     """Answers like Silo's API v2; paths listed in `broken` raise."""
 
-    def __init__(self, history=(), sessions=(), missing=(), broken=(), page_size=200):
+    def __init__(self, history=(), sessions=(), missing=(), broken=(), page_size=200, lists=None):
         self.history, self.sessions = list(history), list(sessions)
         self.missing, self.broken, self.page_size = missing, broken, page_size
         self.headers, self.calls = {}, []
+        # {(profile, list name): [titles]}
+        self.lists = lists or {}
 
     def get(self, url, params=None, headers=None, timeout=None):
         path = url.split("http://silo/api/v2", 1)[1]
@@ -81,6 +83,17 @@ class FakeSilo:
             return self._page([_catalog_item(i) for i in params['content_ids'] if i not in self.missing], params)
         if path == '/profiles':
             return {"items": [{"id": "kid", "is_primary": False}, {"id": "main", "is_primary": True}]}
+        if path == '/admin/users':
+            return self._page([{"id": "3", "username": "roger.s", "enabled": True},
+                               {"id": "4", "username": "old", "enabled": False}], params)
+        if path == '/admin/users/3/profiles':
+            return {"items": [{"id": "roger", "name": "roger"}, {"id": "kid", "name": "kid"}]}
+        match = re.match(r'/admin/users/3/profiles/(\w+)/catalog(?:/items/(\w+))?$', path)
+        if match and match.group(2):
+            return {"play_content_id": f"{match.group(2)}-1-3"}
+        if match:
+            assert params['limit'] <= 100
+            return self._page(self.lists.get((match.group(1), params['source']), []), params)
         assert headers == {'X-Profile-Id': 'main'}
         match = re.match(r'/catalog/series/(\w+)/seasons(?:/(\d+)/episodes)?$', path)
         if match.group(2) is None:
@@ -177,6 +190,56 @@ class TestIncompleteData:
         assert not manager.is_ondeck_data_complete()
 
 
+def _title(content_id, kind='movie', played=False):
+    return {"content_id": content_id, "type": kind, "title": content_id, "user_state": {"played": played}}
+
+
+class TestWatchlist:
+    def _fetch(self, silo, episodes=3, **kwargs):
+        manager = _manager(silo, **kwargs)
+        return manager, [(os.path.basename(path)[:-4], user, kind)
+                         for path, user, _, _, _, kind in manager.get_watchlist_media(episodes)]
+
+    def test_unwatched_movies_and_next_episodes(self):
+        silo = FakeSilo(lists={('roger', 'watchlist'): [_title('movie1'), _title('movie2', played=True),
+                                                        _title('show', 'series')]})
+        manager, items = self._fetch(silo)
+        # Continues where the profile is (1x03), across the season break
+        assert items == [('movie1', 'roger', 'movie'), ('show-1-3', 'roger', 'episode'),
+                         ('show-2-1', 'roger', 'episode'), ('show-2-2', 'roger', 'episode')]
+        assert manager.is_watchlist_data_complete()
+
+    def test_favorites_only_when_enabled(self):
+        silo = FakeSilo(lists={('kid', 'favorites'): [_title('movie1'), _title('show', 'series', played=True)]})
+        assert self._fetch(silo)[1] == []
+        assert self._fetch(silo, favorites=True)[1] == [('movie1', 'kid', 'movie')]
+
+    def test_title_on_both_lists_counts_once(self):
+        silo = FakeSilo(lists={('roger', 'watchlist'): [_title('movie1')], ('roger', 'favorites'): [_title('movie1')]})
+        assert len(self._fetch(silo, favorites=True)[1]) == 1
+
+    def test_everything_off_asks_nothing(self):
+        silo = FakeSilo()
+        assert self._fetch(silo, watchlist=False)[1] == []
+        assert silo.calls == []
+
+    def test_skipped_profile_and_disabled_account(self):
+        silo = FakeSilo(lists={('roger', 'watchlist'): [_title('movie1')], ('kid', 'watchlist'): [_title('movie2')]})
+        assert self._fetch(silo, skip_users=['kid'])[1] == [('movie1', 'roger', 'movie')]
+        assert not any('/users/4' in path for path, _, _ in silo.calls)
+
+    @pytest.mark.parametrize("broken, left", [
+        ('/admin/users', 0), (CATALOG, 0), ('/admin/users/3/profiles/kid/catalog', 1),
+        ('/admin/users/3/profiles/kid/catalog/items', 2)])
+    def test_failures_mark_the_watchlist_incomplete(self, broken, left):
+        silo = FakeSilo(lists={('roger', 'watchlist'): [_title('movie1')],
+                               ('kid', 'watchlist'): [_title('show', 'series'), _title('movie2')]}, broken=[broken])
+        manager, items = self._fetch(silo)
+        assert len(items) == left
+        assert not manager.is_watchlist_data_complete()
+        assert manager.is_ondeck_data_complete()
+
+
 class TestActiveSessions:
     def test_paths_and_count(self):
         silo = FakeSilo(sessions=[{"media_item_id": "movie1"}, {"media_item_id": "gone"}], missing=["gone"])
@@ -221,7 +284,8 @@ class TestAppIntegration:
 class TestConfig:
     @pytest.fixture(autouse=True)
     def _clean_env(self, monkeypatch):
-        for name in ('SILO_URL', 'SILO_API_KEY', 'SILO_PATH_MAPPINGS', 'SILO_SKIP_USERS'):
+        for name in ('SILO_URL', 'SILO_API_KEY', 'SILO_PATH_MAPPINGS', 'SILO_SKIP_USERS',
+                     'SILO_WATCHLIST_TOGGLE', 'SILO_FAVORITES_TOGGLE'):
             monkeypatch.delenv(name, raising=False)
 
     def _load(self, settings):
@@ -247,6 +311,13 @@ class TestConfig:
         silo = self._load({"silo_url": "http://file", "silo_path_mappings": {"/x": "/y"}, "silo_skip_users": ["kid"]})
         assert (silo.url, silo.api_key, silo.path_mappings, silo.skip_users) == (
             'http://env', 'env-key', MAPPINGS, ['guest'])
+
+    def test_list_toggles(self, monkeypatch):
+        silo = self._load({})
+        assert (silo.watchlist_toggle, silo.favorites_toggle) == (True, False)
+        monkeypatch.setenv('SILO_WATCHLIST_TOGGLE', 'false')
+        silo = self._load({"silo_favorites_toggle": True})
+        assert (silo.watchlist_toggle, silo.favorites_toggle) == (False, True)
 
     def test_invalid_env_mappings_keep_the_settings_file(self, monkeypatch):
         monkeypatch.setenv('SILO_PATH_MAPPINGS', '{nope')
