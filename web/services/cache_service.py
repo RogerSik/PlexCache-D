@@ -92,15 +92,15 @@ class CachedFile:
     # entry's released_at stamp so PlexCache can still evict it if the mover
     # never comes (a cache:prefer or cache:only share).
     is_released: bool = False
-    # Media servers behind the OnDeck / Watchlist reason ("plex", "jellyfin"),
-    # in SOURCE_ORDER. Empty unless Jellyfin shows up in the trackers, so a
+    # Media servers behind the OnDeck / Watchlist reason ("plex", "jellyfin", "silo"),
+    # in SOURCE_ORDER. Empty unless another server than Plex shows up in the trackers, so a
     # Plex-only install keeps its plain badges.
     ondeck_sources: List[str] = field(default_factory=list)
     watchlist_sources: List[str] = field(default_factory=list)
 
 
 # Display order for media servers in the source badges
-SOURCE_ORDER = ("plex", "jellyfin")
+SOURCE_ORDER = ("plex", "jellyfin", "silo")
 
 
 def _entry_sources(info: Dict) -> List[str]:
@@ -109,10 +109,10 @@ def _entry_sources(info: Dict) -> List[str]:
     return [s for s in SOURCE_ORDER if s in recorded]
 
 
-def trackers_have_jellyfin(*trackers: Dict) -> bool:
-    """True when any tracker entry came from Jellyfin, i.e. sources are worth showing."""
+def trackers_have_extra_servers(*trackers: Dict) -> bool:
+    """True when any tracker entry came from Jellyfin or Silo, i.e. sources are worth showing."""
     return any(
-        "jellyfin" in (info.get("sources") or [])
+        any(s != "plex" for s in _entry_sources(info))
         for tracker in trackers
         for info in tracker.values()
         if isinstance(info, dict)
@@ -907,7 +907,7 @@ class CacheService:
         pinned_cache_paths = set(pinned_cache_path_map.keys())
 
         now = datetime.now()
-        show_sources = trackers_have_jellyfin(ondeck, watchlist)
+        show_sources = trackers_have_extra_servers(ondeck, watchlist)
 
         # Include associated files stored inside parent timestamp entries
         for ts_info in timestamps.values():

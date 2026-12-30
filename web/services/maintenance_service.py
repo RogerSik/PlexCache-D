@@ -2217,7 +2217,7 @@ class MaintenanceService:
         return None
 
     def _playing_cache_paths(self) -> Set[str]:
-        """Cache-form paths of the files Plex or Jellyfin is playing right now.
+        """Cache-form paths of the files Plex, Jellyfin or Silo is playing right now.
 
         A server that can't be asked is logged and left out, so Cache Pinned
         Now still runs when, say, Jellyfin is down.
@@ -2246,6 +2246,11 @@ class MaintenanceService:
                                        path_mappings=config.jellyfin.path_mappings)
             # Already Plex-form paths; logs its own warning on failure
             plex_paths.extend(jellyfin.get_active_sessions().paths)
+        if config.silo.enabled:
+            from core.silo_api import SiloManager
+            silo = SiloManager(url=config.silo.url, api_key=config.silo.api_key,
+                               path_mappings=config.silo.path_mappings)
+            plex_paths.extend(silo.get_active_sessions().paths)
 
         from web.services.pinned_service import PinnedService
         path_mappings = self._load_settings().get("path_mappings", []) or []

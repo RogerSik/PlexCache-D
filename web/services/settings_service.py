@@ -61,6 +61,8 @@ KNOWN_SETTINGS_KEYS = frozenset({
     # Jellyfin as an additional OnDeck and watchlist source
     "jellyfin_url", "jellyfin_api_key", "jellyfin_path_mappings", "jellyfin_skip_users",
     "jellyfin_favorites_toggle",
+    # Silo as an additional OnDeck source
+    "silo_url", "silo_api_key", "silo_path_mappings", "silo_skip_users",
     # New-release notice in the sidebar (web/update_check.py)
     "update_check",
     # Legacy keys (migrated or ignored on load)
@@ -81,7 +83,7 @@ REDACTED_EXPORT_KEYS = (
     "PLEX_URL", "PLEX_TOKEN", "plexcache_client_id", "remote_watchlist_rss_url", "webhook_url",
     "auth_password_hash", "auth_password_salt", "auth_password_username",
     "auth_admin_plex_id", "auth_admin_username", "api_key", "users", "_cached_users",
-    "jellyfin_url", "jellyfin_api_key",
+    "jellyfin_url", "jellyfin_api_key", "silo_url", "silo_api_key",
 )
 
 
@@ -1678,13 +1680,13 @@ class SettingsService:
             logging.warning(f"export_settings: could not read pinned tracker: {e}")
 
         if not include_sensitive:
-            # Remove main Plex token and Jellyfin API key
-            for key in ("PLEX_TOKEN", "jellyfin_api_key"):
+            # Remove main Plex token and Jellyfin/Silo API keys
+            for key in ("PLEX_TOKEN", "jellyfin_api_key", "silo_api_key"):
                 if key in settings:
                     settings[key] = ""
 
-            # Redact Plex/Jellyfin URL (preserve structure, hide IP/machine ID)
-            for key in ("PLEX_URL", "jellyfin_url"):
+            # Redact Plex/Jellyfin/Silo URL (preserve structure, hide IP/machine ID)
+            for key in ("PLEX_URL", "jellyfin_url", "silo_url"):
                 if key in settings and settings[key]:
                     url = settings[key]
                     # Preserve protocol and port, redact the host

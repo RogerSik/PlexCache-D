@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.file_operations import OnDeckTracker, WatchlistTracker
 from core.plex_api import OnDeckItem
-from web.services.cache_service import CacheService, cached_files_to_dicts, trackers_have_jellyfin
+from web.services.cache_service import CacheService, cached_files_to_dicts, trackers_have_extra_servers
 
 
 TEMPLATE_ROOT = Path(__file__).resolve().parents[1] / "web" / "templates"
@@ -120,8 +120,9 @@ class TestCachedFileSources:
         assert f.watchlist_sources == []
 
     def test_jellyfin_detection(self):
-        assert not trackers_have_jellyfin({"/a.mkv": {"sources": ["plex"]}}, {"/b.mkv": {}})
-        assert trackers_have_jellyfin({}, {"/b.mkv": {"sources": ["plex", "jellyfin"]}})
+        assert not trackers_have_extra_servers({"/a.mkv": {"sources": ["plex"]}}, {"/b.mkv": {}})
+        assert trackers_have_extra_servers({}, {"/b.mkv": {"sources": ["plex", "jellyfin"]}})
+        assert trackers_have_extra_servers({"/a.mkv": {"sources": ["silo"]}}, {})
 
 
 class TestSourceBadgeMacro:

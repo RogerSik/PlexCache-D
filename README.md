@@ -47,6 +47,7 @@ The original PlexCache app only worked for local users for most features, due to
 - (New v3.2) - **Reference-Counted Directory Files** - Shared files like `poster.jpg` stay cached until the last video in the directory is evicted.
 - (New v3.2) - **Sidecar File Indicators** - Dashboard shows sidecar file counts alongside subtitle counts in the cache browser.
 - (New v3.3) - **Jellyfin (Optional)** - Add Jellyfin 10.9+ alongside Plex, so Jellyfin users' Continue Watching, Next Up and favorites are cached too. See [Jellyfin](#jellyfin-optional).
+- (Unreleased) - **Silo (Optional)** - Add Silo alongside Plex, so what Silo users are watching and their next episodes are cached too. See [Silo](#silo-optional).
 - (New v3.3) - **Recently Added** - A page and dashboard widget showing new media, whether it is on the cache or the array, and pins to keep it on the cache.
 - (New v3.3) - **Release to Mover** - Watched files that were never backed up as `.plexcached` are handed back to the Unraid mover instead of being copied to the array.
 - (New v3.3) - **API Access** - An API key so Tautulli or Home Assistant can start or stop a run, even with the Web UI login on.
@@ -351,6 +352,23 @@ Jellyfin has no watchlist. With `jellyfin_favorites_toggle` (and `watchlist_togg
 All enabled Jellyfin users are fetched, regardless of `users_toggle` (that setting only applies to Plex). Use `jellyfin_skip_users` to leave users out.
 
 If any Jellyfin request fails, moving files back to the array is skipped for that run — for Plex files too, since PlexCache can't tell whether a Jellyfin user is still watching them. Remove the Jellyfin URL/API key if Jellyfin is offline for longer.
+
+## Silo (optional)
+
+[Silo](https://siloserver.org) can be added the same way, on its own or together with Jellyfin. For every Silo profile, the movie or episode it is in the middle of and the next `number_episodes` episodes are cached like Plex OnDeck items, and files playing on Silo are skipped. Plex stays required. Tested with **Silo 0.24**; its API still changes before 1.0.
+
+Create an API key in Silo as an administrator with the scopes `admin:monitor:read`, `admin:catalog:paths` and `catalog:read`. Env vars override the settings file:
+
+| Env var | Settings key | Example |
+|---|---|---|
+| `SILO_URL` | `silo_url` | `http://silo:8080` |
+| `SILO_API_KEY` | `silo_api_key` | |
+| `SILO_PATH_MAPPINGS` (JSON) | `silo_path_mappings` | `{"/media/": "/mnt/user/plex-media/"}` |
+| `SILO_SKIP_USERS` (comma-separated) | `silo_skip_users` | `guest,kid` |
+
+`silo_path_mappings` works like `jellyfin_path_mappings`. `silo_skip_users` takes account or profile names.
+
+What a profile is watching comes from Silo's playback history of the last `days_to_monitor` days. Plays that ended within the first minute are ignored, and titles marked as watched by hand are not in that history. Silo watchlists and favorites are not used, since an administrator can't read those of other profiles.
 
 ## Notes
 

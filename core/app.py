@@ -30,6 +30,7 @@ from core.logging_config import LoggingManager, reset_warning_error_flag
 from core.system_utils import SystemDetector, FileUtils, SingleInstanceLock, get_disk_usage, get_array_direct_path, detect_zfs, set_zfs_prefixes, format_bytes, apply_file_ownership, create_dir_with_ownership, check_cache_share_alignment, cleanup_empty_parent_folders, resolve_cache_boundary, sweep_empty_folders
 from core.plex_api import PlexManager, OnDeckItem
 from core.jellyfin_api import ActiveSessions, JellyfinManager
+from core.silo_api import SiloManager
 from core.file_operations import MultiPathModifier, SiblingFileFinder, FileFilter, FileMover, PlexcachedRestorer, CacheTimestampTracker, WatchlistTracker, OnDeckTracker, CachePriorityManager, PlexcachedMigration, get_media_identity, find_matching_plexcached, is_directory_level_file, is_video_file, save_json_atomically
 from core.media_versions import drop_deleted_versions, make_version_check
 from core.pinned_media import PinnedMediaTracker, resolve_pins_to_paths
@@ -66,6 +67,7 @@ class PlexCacheApp:
         self.logging_manager = None
         self.plex_manager = None
         self.jellyfin_manager = None
+        self.silo_manager = None
         self.file_path_modifier = None
         self.sibling_finder = None
         self.file_filter = None
@@ -598,6 +600,21 @@ class PlexCacheApp:
             skip_users=jellyfin.skip_users,
         )
 
+    def _init_silo_manager(self) -> None:
+        """Initialize the optional Silo OnDeck source."""
+        silo = self.config_manager.silo
+        if not silo.enabled:
+            return
+        if not silo.path_mappings:
+            logging.warning("[SILO] silo_path_mappings is empty — no Silo item will match a library")
+        logging.info(f"[SILO] Additional OnDeck source enabled: {silo.url}")
+        self.silo_manager = SiloManager(
+            url=silo.url,
+            api_key=silo.api_key,
+            path_mappings=silo.path_mappings,
+            skip_users=silo.skip_users,
+        )
+
     def _init_path_modifier(self) -> None:
         """Initialize path modifier and subtitle finder."""
         logging.debug("Initializing file operation components...")
@@ -865,6 +882,7 @@ class PlexCacheApp:
         # Initialize Plex manager
         self._init_plex_manager()
         self._init_jellyfin_manager()
+        self._init_silo_manager()
 
         # Initialize path modifier and subtitle finder
         self._init_path_modifier()
@@ -1096,13 +1114,14 @@ class PlexCacheApp:
                 logging.error(f"Failed to save new users to settings: {e}")
 
     def _check_active_sessions(self) -> None:
-        """Check for active Plex and Jellyfin sessions."""
+        """Check for active Plex, Jellyfin and Silo sessions."""
         sessions = self.plex_manager.get_active_sessions()
         jellyfin_sessions = (self.jellyfin_manager.get_active_sessions() if self.jellyfin_manager
                              else ActiveSessions(0, []))
-        # Count sessions, not paths: a session on an unmapped Jellyfin path still counts
-        active_servers = [name for name, found in (("Plex", sessions), ("Jellyfin", jellyfin_sessions.count))
-                          if found]
+        silo_sessions = self.silo_manager.get_active_sessions() if self.silo_manager else ActiveSessions(0, [])
+        # Count sessions, not paths: a session on an unmapped Jellyfin or Silo path still counts
+        active_servers = [name for name, found in (("Plex", sessions), ("Jellyfin", jellyfin_sessions.count),
+                                                   ("Silo", silo_sessions.count)) if found]
         if not active_servers:
             return
         if self.config_manager.exit_if_active_session:
@@ -1111,9 +1130,11 @@ class PlexCacheApp:
             sys.exit(message)
         if sessions:
             self._process_active_sessions(sessions)
-        if jellyfin_sessions.paths:
-            for real_path in self.file_path_modifier.modify_file_paths(jellyfin_sessions.paths):
-                logging.debug(f"Skipping active Jellyfin session file: {real_path}")
+        for server, paths in (("Jellyfin", jellyfin_sessions.paths), ("Silo", silo_sessions.paths)):
+            if not paths:
+                continue
+            for real_path in self.file_path_modifier.modify_file_paths(paths):
+                logging.debug(f"Skipping active {server} session file: {real_path}")
                 self.files_to_skip.append(real_path)
         if self.files_to_skip:
             logging.info(f"[FILTER] Skipped {len(self.files_to_skip)} active session(s)")
@@ -1222,6 +1243,14 @@ class PlexCacheApp:
             )
             logging.info(f"[FETCH] Jellyfin OnDeck: {len(jellyfin_items)} items")
             ondeck_items_list.extend(jellyfin_items)
+        if self.silo_manager:
+            silo_items = self.silo_manager.get_on_deck_media(
+                self.config_manager.plex.days_to_monitor,
+                self.config_manager.plex.number_episodes,
+                prefetch_minimum_minutes=self.config_manager.cache.prefetch_minimum_minutes
+            )
+            logging.info(f"[FETCH] Silo OnDeck: {len(silo_items)} items")
+            ondeck_items_list.extend(silo_items)
 
         # Before the tracker and upgrade detection see them: a replaced file that
         # Plex still lists would hide the upgrade (#268)
@@ -1415,6 +1444,11 @@ class PlexCacheApp:
                                 "or a request failed, see errors above)")
                 logging.warning("Plex files are held on cache too until Jellyfin answers; "
                                 "remove the Jellyfin URL/API key to stop using it as an OnDeck source")
+            elif self.silo_manager and not self.silo_manager.is_ondeck_data_complete():
+                logging.warning("Skipping array restore - Silo OnDeck data incomplete (Silo unreachable "
+                                "or a request failed, see errors above)")
+                logging.warning("Plex files are held on cache too until Silo answers; "
+                                "remove the Silo URL/API key to stop using it as an OnDeck source")
             elif (self.config_manager.cache.watchlist_toggle
                     and not self.plex_manager.is_watchlist_data_complete()):
                 logging.warning("Skipping array restore - watchlist data incomplete (plex.tv unreachable)")

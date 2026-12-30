@@ -318,6 +318,7 @@ class TestPlayingCachePaths:
         ]}
         self.jellyfin_enabled = False
         self.jellyfin_paths = []
+        self.silo_paths = []
         test = self
 
         class FakeConfig:
@@ -326,6 +327,8 @@ class TestPlayingCachePaths:
                 self.plex = SimpleNamespace(plex_url="http://plex:32400", plex_token="t")
                 self.jellyfin = SimpleNamespace(enabled=test.jellyfin_enabled, url="http://jf",
                                                 api_key="k", path_mappings={})
+                self.silo = SimpleNamespace(enabled=bool(test.silo_paths), url="http://silo",
+                                            api_key="k", path_mappings={})
 
             def load_config(self, persist_updates=True):
                 assert persist_updates is False
@@ -336,6 +339,10 @@ class TestPlayingCachePaths:
 
             def get_active_sessions(self):
                 return SimpleNamespace(count=len(test.jellyfin_paths), paths=test.jellyfin_paths)
+
+        class FakeSilo(FakeJellyfin):
+            def get_active_sessions(self):
+                return SimpleNamespace(count=len(test.silo_paths), paths=test.silo_paths)
 
         self.sessions = []
         self.items = {}
@@ -354,6 +361,7 @@ class TestPlayingCachePaths:
 
         monkeypatch.setattr("core.config.ConfigManager", FakeConfig)
         monkeypatch.setattr("core.jellyfin_api.JellyfinManager", FakeJellyfin)
+        monkeypatch.setattr("core.silo_api.SiloManager", FakeSilo)
         monkeypatch.setitem(sys.modules, "plexapi.server", SimpleNamespace(PlexServer=FakePlex))
         return svc
 
@@ -376,6 +384,10 @@ class TestPlayingCachePaths:
         self.jellyfin_paths = ["/data/movies/D/D.mkv"]
         assert svc._playing_cache_paths() == {"/mnt/cache/media/Movies/D/D.mkv"}
         assert "Could not check what Plex is playing" in caplog.text
+
+    def test_silo_session_maps_to_cache_path(self, svc):
+        self.silo_paths = ["/data/movies/E/E.mkv"]
+        assert svc._playing_cache_paths() == {"/mnt/cache/media/Movies/E/E.mkv"}
 
     def test_unloadable_settings_mean_nothing_playing(self, svc, monkeypatch, caplog):
         def broken(path):

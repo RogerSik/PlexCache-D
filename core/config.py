@@ -150,6 +150,23 @@ class JellyfinConfig:
 
 
 @dataclass
+class SiloConfig:
+    """Optional Silo server as an additional OnDeck source.
+
+    Same rules as JellyfinConfig: enabled when both url and api_key are set,
+    path_mappings translate Silo paths into Plex paths.
+    """
+    url: str = ""
+    api_key: str = ""
+    path_mappings: Dict[str, str] = field(default_factory=dict)
+    skip_users: List[str] = field(default_factory=list)
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.url and self.api_key)
+
+
+@dataclass
 class CacheConfig:
     """Configuration for caching behavior."""
     watchlist_toggle: bool = True
@@ -406,6 +423,7 @@ class ConfigManager:
         self.paths = PathConfig()
         self.plex = PlexConfig()
         self.jellyfin = JellyfinConfig()
+        self.silo = SiloConfig()
         self.cache = CacheConfig()
         self.performance = PerformanceConfig()
         self.logging = LoggingConfig()
@@ -470,6 +488,7 @@ class ConfigManager:
         """Load all configuration sections."""
         self._load_plex_config()
         self._load_jellyfin_config()
+        self._load_silo_config()
         self._load_cache_config()
         self._load_path_config()
         self._load_performance_config()
@@ -526,21 +545,10 @@ class ConfigManager:
         """Load optional Jellyfin settings. Env vars win so the API key can stay out of the settings file."""
         self.jellyfin.url = os.environ.get('JELLYFIN_URL') or self.settings_data.get('jellyfin_url', '')
         self.jellyfin.api_key = os.environ.get('JELLYFIN_API_KEY') or self.settings_data.get('jellyfin_api_key', '')
-        self.jellyfin.path_mappings = self._valid_jellyfin_mappings(
-            self.settings_data.get('jellyfin_path_mappings', {}) or {}, 'jellyfin_path_mappings')
-        self.jellyfin.skip_users = self._split_users(self.settings_data.get('jellyfin_skip_users', []) or [])
         # JELLYFIN_PATH_MAPPINGS is a JSON object, JELLYFIN_SKIP_USERS a comma-separated list
-        env_mappings = os.environ.get('JELLYFIN_PATH_MAPPINGS')
-        if env_mappings:
-            try:
-                parsed = json.loads(env_mappings)
-            except json.JSONDecodeError as e:
-                logging.error(f"Invalid JSON in JELLYFIN_PATH_MAPPINGS: {e}")
-            else:
-                if isinstance(parsed, dict):
-                    self.jellyfin.path_mappings = self._valid_jellyfin_mappings(parsed, 'JELLYFIN_PATH_MAPPINGS')
-                else:
-                    logging.error(f"JELLYFIN_PATH_MAPPINGS must be a JSON object, got {type(parsed).__name__}")
+        self.jellyfin.path_mappings = self._load_server_mappings(
+            'Jellyfin', 'jellyfin_path_mappings', os.environ.get('JELLYFIN_PATH_MAPPINGS'))
+        self.jellyfin.skip_users = self._split_users(self.settings_data.get('jellyfin_skip_users', []) or [])
         self.jellyfin.favorites_toggle = bool(self.settings_data.get('jellyfin_favorites_toggle', False))
         env_favorites = os.environ.get('JELLYFIN_FAVORITES_TOGGLE')
         if env_favorites:
@@ -549,6 +557,15 @@ class ConfigManager:
         if env_skip_users:
             self.jellyfin.skip_users = self._split_users(env_skip_users)
 
+    def _load_silo_config(self) -> None:
+        """Load optional Silo settings. Env vars win, as for Jellyfin."""
+        self.silo.url = os.environ.get('SILO_URL') or self.settings_data.get('silo_url', '')
+        self.silo.api_key = os.environ.get('SILO_API_KEY') or self.settings_data.get('silo_api_key', '')
+        self.silo.path_mappings = self._load_server_mappings(
+            'Silo', 'silo_path_mappings', os.environ.get('SILO_PATH_MAPPINGS'))
+        self.silo.skip_users = self._split_users(
+            os.environ.get('SILO_SKIP_USERS') or self.settings_data.get('silo_skip_users', []) or [])
+
     @staticmethod
     def _split_users(users: Any) -> List[str]:
         """Accept a list or a comma-separated string ("guest,kid"), so a string isn't split into characters."""
@@ -556,18 +573,34 @@ class ConfigManager:
             users = users.split(',')
         return [str(u).strip() for u in users if str(u).strip()]
 
+    def _load_server_mappings(self, server: str, setting: str, env_value: Optional[str]) -> Dict[str, str]:
+        """Path mappings of an additional media server. A valid env var (JSON object) replaces the settings file."""
+        mappings = self._valid_server_mappings(server, self.settings_data.get(setting, {}) or {}, setting)
+        if env_value:
+            env_name = setting.upper()
+            try:
+                parsed = json.loads(env_value)
+            except json.JSONDecodeError as e:
+                logging.error(f"Invalid JSON in {env_name}: {e}")
+            else:
+                if isinstance(parsed, dict):
+                    mappings = self._valid_server_mappings(server, parsed, env_name)
+                else:
+                    logging.error(f"{env_name} must be a JSON object, got {type(parsed).__name__}")
+        return mappings
+
     @staticmethod
-    def _valid_jellyfin_mappings(mappings: Any, source: str) -> Dict[str, str]:
+    def _valid_server_mappings(server: str, mappings: Any, source: str) -> Dict[str, str]:
         """Keep only string → string entries; a bad optional setting must not stop the Plex run."""
         if not isinstance(mappings, dict):
-            logging.error(f"{source} must be an object of Jellyfin path → Plex path, got {type(mappings).__name__}")
+            logging.error(f"{source} must be an object of {server} path → Plex path, got {type(mappings).__name__}")
             return {}
         valid = {}
-        for jellyfin_path, plex_path in mappings.items():
-            if isinstance(jellyfin_path, str) and isinstance(plex_path, str) and jellyfin_path and plex_path:
-                valid[jellyfin_path] = plex_path
+        for server_path, plex_path in mappings.items():
+            if isinstance(server_path, str) and isinstance(plex_path, str) and server_path and plex_path:
+                valid[server_path] = plex_path
             else:
-                logging.error(f"Ignoring invalid {source} entry: {jellyfin_path!r} → {plex_path!r}")
+                logging.error(f"Ignoring invalid {source} entry: {server_path!r} → {plex_path!r}")
         return valid
 
     def _validate_eviction_settings(self) -> None:
