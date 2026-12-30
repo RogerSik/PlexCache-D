@@ -61,8 +61,9 @@ KNOWN_SETTINGS_KEYS = frozenset({
     # Jellyfin as an additional OnDeck and watchlist source
     "jellyfin_url", "jellyfin_api_key", "jellyfin_path_mappings", "jellyfin_skip_users",
     "jellyfin_favorites_toggle",
-    # Silo as an additional OnDeck source
+    # Silo as an additional OnDeck and watchlist source
     "silo_url", "silo_api_key", "silo_path_mappings", "silo_skip_users",
+    "silo_watchlist_toggle", "silo_favorites_toggle",
     # New-release notice in the sidebar (web/update_check.py)
     "update_check",
     # Legacy keys (migrated or ignored on load)

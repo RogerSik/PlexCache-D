@@ -613,6 +613,8 @@ class PlexCacheApp:
             api_key=silo.api_key,
             path_mappings=silo.path_mappings,
             skip_users=silo.skip_users,
+            watchlist=silo.watchlist_toggle,
+            favorites=silo.favorites_toggle,
         )
 
     def _init_path_modifier(self) -> None:
@@ -1460,6 +1462,12 @@ class PlexCacheApp:
                 logging.warning("Skipping array restore - Jellyfin favorites incomplete (Jellyfin unreachable "
                                 "or a request failed, see errors above)")
                 logging.warning("Files will remain on cache until next successful run")
+            elif (self.config_manager.cache.watchlist_toggle
+                    and self.silo_manager
+                    and not self.silo_manager.is_watchlist_data_complete()):
+                logging.warning("Skipping array restore - Silo watchlist incomplete (Silo unreachable "
+                                "or a request failed, see errors above)")
+                logging.warning("Files will remain on cache until next successful run")
             else:
                 logging.debug("Checking for files to move back to array...")
                 # Provide Plex media type metadata for classification
@@ -1621,6 +1629,8 @@ class PlexCacheApp:
         if (not self.jellyfin_manager or not self.config_manager.jellyfin.favorites_toggle
                 or self.jellyfin_manager.is_favorites_data_complete()):
             complete.add('jellyfin')
+        if not self.silo_manager or self.silo_manager.is_watchlist_data_complete():
+            complete.add('silo')
         return complete
 
     def _process_watchlist(self) -> set:
@@ -1739,28 +1749,35 @@ class PlexCacheApp:
                     rss_failed = True
                     logging.error(f"Failed to fetch remote watchlist via RSS: {str(e)}")
 
-            # --- Jellyfin favorites (Jellyfin has no watchlist) ---
+            # --- Jellyfin favorites (Jellyfin has no watchlist) and Silo lists ---
+            extra_items = []
             if self.jellyfin_manager and self.config_manager.jellyfin.favorites_toggle:
                 jellyfin_favorites = self.jellyfin_manager.get_favorite_media(
                     self.config_manager.cache.watchlist_episodes)
                 logging.info(f"[FETCH] Jellyfin favorites: {len(jellyfin_favorites)} items")
-                for file_path, username, watchlisted_at, episode_info, rating_key, media_type in jellyfin_favorites:
-                    if self.should_stop:
-                        logging.info("Operation stopped during watchlist processing")
-                        return result_set
-                    # No favorited-at date in Jellyfin: the tracker counts from the first run that sees it
-                    self.watchlist_tracker.update_entry(
-                        file_path, username, watchlisted_at,
-                        rating_key=rating_key, media_type=media_type, source='jellyfin',
-                    )
-                    seen_sources.setdefault(file_path, set()).add('jellyfin')
-                    user_retention = per_user_wl_days.get(username, retention_days)
-                    if user_retention > 0:
-                        if self.watchlist_tracker.is_expired(file_path, user_retention, username=username):
-                            expired_count += 1
-                            continue
-                    result_set.add(file_path)
-                    plex_path_to_info[file_path] = episode_info
+                extra_items.extend(('jellyfin', item) for item in jellyfin_favorites)
+            if self.silo_manager and self.silo_manager.lists:
+                silo_watchlist = self.silo_manager.get_watchlist_media(self.config_manager.cache.watchlist_episodes)
+                logging.info(f"[FETCH] Silo {' + '.join(self.silo_manager.lists)}: {len(silo_watchlist)} items")
+                extra_items.extend(('silo', item) for item in silo_watchlist)
+            for source, item in extra_items:
+                if self.should_stop:
+                    logging.info("Operation stopped during watchlist processing")
+                    return result_set
+                file_path, username, watchlisted_at, episode_info, rating_key, media_type = item
+                # Neither reports when a title was listed: the tracker counts from the first run that sees it
+                self.watchlist_tracker.update_entry(
+                    file_path, username, watchlisted_at,
+                    rating_key=rating_key, media_type=media_type, source=source,
+                )
+                seen_sources.setdefault(file_path, set()).add(source)
+                user_retention = per_user_wl_days.get(username, retention_days)
+                if user_retention > 0:
+                    if self.watchlist_tracker.is_expired(file_path, user_retention, username=username):
+                        expired_count += 1
+                        continue
+                result_set.add(file_path)
+                plex_path_to_info[file_path] = episode_info
 
             self.watchlist_tracker.prune_sources(seen_sources, self._complete_watchlist_sources(rss_failed))
 

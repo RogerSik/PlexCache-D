@@ -1,7 +1,8 @@
 """
 Silo API integration for PlexCache (https://siloserver.org).
-Optional OnDeck source next to Plex: what every Silo profile is in the middle
-of, the next episodes, plus active sessions.
+Optional OnDeck and watchlist source next to Plex: what every Silo profile is
+in the middle of, the next episodes, its watchlist and (optionally) favorites,
+plus active sessions.
 
 Silo has no endpoint that returns another profile's Continue Watching, so it is
 derived from the administrator playback history, which covers all accounts and
@@ -15,13 +16,15 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import requests
 
-from core.jellyfin_api import ActiveSessions
+from core.jellyfin_api import ActiveSessions, WatchlistItem
 from core.plex_api import OnDeckItem, PlexManager
 from core.server_paths import ServerPathMapper
 
 
 REQUEST_TIMEOUT = 30
 PAGE_SIZE = 200
+# Smaller maximum on the catalog of a profile
+LIST_PAGE_SIZE = 100
 # Silo accepts 200 ids per request, fewer keep the URL short
 CONTENT_IDS_PER_REQUEST = 50
 # Shorter plays are misclicks, not something to continue
@@ -32,17 +35,22 @@ MS_PER_MINUTE = 60_000
 class SiloManager:
     """Fetches OnDeck-equivalent media from a Silo server via an administrator's API key.
 
-    The key only needs the scopes admin:monitor:read, admin:catalog:paths and catalog:read.
+    OnDeck and sessions only need the scopes admin:monitor:read, admin:catalog:paths and
+    catalog:read. No scope covers the lists of other profiles, they need an unscoped key.
     """
 
     def __init__(self, url: str, api_key: str, path_mappings: Optional[Dict[str, str]] = None,
-                 skip_users: Optional[List[str]] = None, session: Optional[Any] = None):
+                 skip_users: Optional[List[str]] = None, watchlist: bool = True, favorites: bool = False,
+                 session: Optional[Any] = None):
         self.url = url.rstrip('/')
         self.paths = ServerPathMapper('SILO', 'silo_path_mappings', path_mappings)
         self.skip_users = set(skip_users or [])
+        # Lists that count as a watchlist, by their name in Silo's API
+        self.lists = [name for name, on in (('watchlist', watchlist), ('favorites', favorites)) if on]
         self.session = session or requests.Session()
         self.session.headers['Authorization'] = f'Bearer {api_key}'
         self._ondeck_data_complete = True
+        self._watchlist_data_complete = True
         self._profile_id: Optional[str] = None
         self._seasons: Dict[str, List[int]] = {}
         self._episodes: Dict[Tuple[str, int], List[Dict[str, Any]]] = {}
@@ -50,18 +58,21 @@ class SiloManager:
     def is_ondeck_data_complete(self) -> bool:
         return self._ondeck_data_complete
 
+    def is_watchlist_data_complete(self) -> bool:
+        return self._watchlist_data_complete
+
     def _get(self, path: str, headers: Optional[Dict[str, str]] = None, **params) -> Any:
         response = self.session.get(f"{self.url}/api/v2{path}", params=params, headers=headers,
                                     timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
         return response.json()
 
-    def _get_all(self, path: str, **params) -> List[Dict[str, Any]]:
+    def _get_all(self, path: str, limit: int = PAGE_SIZE, **params) -> List[Dict[str, Any]]:
         """All items of a paginated list."""
         items: List[Dict[str, Any]] = []
         cursor = None
         while True:
-            page = self._get(path, limit=PAGE_SIZE, **params, **({'cursor': cursor} if cursor else {}))
+            page = self._get(path, limit=limit, **params, **({'cursor': cursor} if cursor else {}))
             items.extend(page.get('items') or [])
             info = page.get('page') or {}
             cursor = info.get('next_cursor')
@@ -113,6 +124,86 @@ class SiloManager:
                 on_deck_files.append(OnDeckItem(file_path=path, username=username, episode_info=_episode_info(item),
                                                 is_current_ondeck=is_current, source='silo'))
         return on_deck_files
+
+    def get_watchlist_media(self, episodes_per_show: int) -> List[WatchlistItem]:
+        """Unwatched movies and the first unwatched episodes of series on every profile's lists.
+
+        The per-profile catalog doesn't tell when a title was listed, so watchlisted_at is
+        None and the watchlist tracker counts retention from the first run that sees it.
+        """
+        self._watchlist_data_complete = True
+        if not self.lists:
+            return []
+        try:
+            profiles = self._profiles_to_fetch()
+        except Exception as e:
+            logging.error(f"[SILO] Failed to list users: {type(e).__name__}: {e}")
+            self._watchlist_data_complete = False
+            return []
+
+        wanted: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for username, profile_path in profiles:
+            for name in self.lists:
+                try:
+                    titles = self._get_all(f'{profile_path}/catalog', limit=LIST_PAGE_SIZE, source=name)
+                except Exception as e:
+                    logging.error(f"[SILO] [USER:{username}] Failed to fetch {name} (needs an API key without "
+                                  f"scopes): {type(e).__name__}: {e}")
+                    self._watchlist_data_complete = False
+                    continue
+                for title in titles:
+                    # One failing title must not drop the profile's other ones
+                    try:
+                        for item in self._unwatched(profile_path, title, episodes_per_show):
+                            wanted.setdefault((username, item['content_id']), item)
+                    except Exception as e:
+                        logging.error(f"[SILO] [USER:{username}] Failed to process '{title.get('title')}' from "
+                                      f"{name}: {type(e).__name__}: {e}")
+                        self._watchlist_data_complete = False
+
+        try:
+            catalog = self._catalog_items(content_id for _, content_id in wanted)
+        except Exception as e:
+            logging.error(f"[SILO] Failed to look up watchlist files: {type(e).__name__}: {e}")
+            self._watchlist_data_complete = False
+            return []
+        result: List[WatchlistItem] = []
+        for (username, content_id), item in wanted.items():
+            episode_info = _episode_info(item)
+            for path in self._item_paths(catalog.get(content_id, {})):
+                logging.debug(f"[SILO] [USER:{username}] Watchlist found: {path}")
+                result.append((path, username, None, episode_info, None, 'episode' if episode_info else 'movie'))
+        return result
+
+    def _profiles_to_fetch(self) -> List[Tuple[str, str]]:
+        """(display name, API path) of every profile on enabled accounts, minus skip_users."""
+        result = []
+        for user in self._get_all('/admin/users'):
+            if not user.get('enabled', True) or user.get('username') in self.skip_users:
+                continue
+            for profile in self._get(f"/admin/users/{user['id']}/profiles").get('items') or []:
+                if profile.get('name') not in self.skip_users:
+                    result.append((profile.get('name') or user['username'],
+                                   f"/admin/users/{user['id']}/profiles/{profile['id']}"))
+        return result
+
+    def _unwatched(self, profile_path: str, title: Dict[str, Any], episodes_per_show: int) -> List[Dict[str, Any]]:
+        """What is left to watch of a listed title: the title itself, or the next N episodes of a series."""
+        if (title.get('user_state') or {}).get('played'):
+            return []
+        if title.get('type') in ('movie', 'episode'):
+            return [title]
+        if title.get('type') != 'series' or episodes_per_show <= 0:
+            return []
+        # Silo's own answer to "which episode does this profile play next"
+        content_id = self._get(f"{profile_path}/catalog/items/{title['content_id']}").get('play_content_id')
+        first = self._catalog_items([content_id]).get(content_id) if content_id else None
+        if not first or first.get('type') != 'episode':
+            return []
+        if first.get('season_number') is None or first.get('episode_number') is None:
+            return [first]
+        return [first] + self._next_episodes(first, first['season_number'], first['episode_number'],
+                                             episodes_per_show - 1, 0)
 
     def _counts(self, play: Dict[str, Any]) -> bool:
         """False for plays without a title or account, misclicks and skipped users."""

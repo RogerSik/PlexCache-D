@@ -1324,7 +1324,7 @@ class WatchlistTracker(JSONTracker):
     }
 
     sources lists the media servers that reported the item ("plex" for a Plex
-    Watchlist, "jellyfin" for a Jellyfin favorite). prune_sources() drops a
+    Watchlist, "jellyfin" for a Jellyfin favorite, "silo" for a Silo list). prune_sources() drops a
     server once its complete fetch no longer reports the item.
     """
 
